@@ -8,8 +8,18 @@ dist/
 *.dll
 *.zip
 
-# Local settings & IDE files
+# Local settings, secrets & IDE files
 settings.cfg
+.env
+.env.*
+.claude/
+CLAUDE.md
+*.tar.gz
+*.tgz
+*.pem
+*.pfx
+*.p12
+*.key
 .vscode/
 .vs/
 *.user

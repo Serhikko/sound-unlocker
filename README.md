@@ -81,7 +81,7 @@ sound-unlocker/
 ## Security & Verifying Releases
 
 - **Least-privilege setup:** `setup-engine.ps1` never grants `BUILTIN\Users` or `Everyone` write access to `Program Files\EqualizerAPO\config`. While elevated, it appends `Include: soundunlocker.txt` to `config.txt`, grants modify rights **only to the invoking user's SID** on the single file `soundunlocker.txt`, and installs `SoundUnlockerDSP.dll` read-only (`ReadAndExecute`). *(Note: Equalizer APO itself parses `VSTPlugin:` paths from included configs inside `audiodg.exe`, which is why write access is strictly scoped to your own account rather than all local users.)*
-- **Zero telemetry / offline-only:** SoundUnlocker makes no network connections (the only external URL is opening Equalizer APO's download page if you click **Install Now**).
+- **Zero telemetry / offline-only:** SoundUnlocker makes no background network connections (the only external links open Equalizer APO's or VB-Cable's official download pages in your browser when you click their setup buttons).
 - **Verifying CI releases:** Tagged releases (`v*`) are compiled directly by GitHub Actions (with commit-SHA-pinned workflows) alongside `SHA256SUMS.txt` and a signed GitHub build provenance attestation:
   ```powershell
   Get-FileHash .\SoundUnlocker-win64.zip -Algorithm SHA256
