@@ -19,6 +19,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Setup MSYS2 UCRT64 toolchain
+        id: msys2
         uses: msys2/setup-msys2@v2
         with:
           msystem: UCRT64
@@ -27,13 +28,16 @@ jobs:
 
       - name: Build and run automated test suite
         run: |
-          $env:PATH = "C:\msys64\ucrt64\bin;$env:PATH"
+          $msysBin = Join-Path "${{ steps.msys2.outputs.msys2-location }}" "ucrt64\bin"
+          if (Test-Path $msysBin) { $env:PATH = "$msysBin;$env:PATH" }
           .\build.ps1 -Clean -Test
 
       - name: Verify standalone DLL dependencies
         run: |
-          $exeDeps = & C:\msys64\ucrt64\bin\objdump.exe -p build\SoundUnlocker.exe | Select-String "DLL Name:"
-          $dllDeps = & C:\msys64\ucrt64\bin\objdump.exe -p build\SoundUnlockerDSP.dll | Select-String "DLL Name:"
+          $msysBin = Join-Path "${{ steps.msys2.outputs.msys2-location }}" "ucrt64\bin"
+          if (Test-Path $msysBin) { $env:PATH = "$msysBin;$env:PATH" }
+          $exeDeps = & objdump -p build\SoundUnlocker.exe | Select-String "DLL Name:"
+          $dllDeps = & objdump -p build\SoundUnlockerDSP.dll | Select-String "DLL Name:"
           if (($exeDeps -match "libstdc|libgcc|libwinpthread") -or ($dllDeps -match "libstdc|libgcc|libwinpthread")) {
             Write-Error "Unexpected MinGW runtime DLL dependency detected!"
           }
