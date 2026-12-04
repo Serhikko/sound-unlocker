@@ -1,0 +1,4 @@
+LIBRARY SoundUnlockerDSP
+EXPORTS
+    VSTPluginMain
+    main=VSTPluginMain

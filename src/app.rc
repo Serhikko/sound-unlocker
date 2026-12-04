@@ -1,0 +1,4 @@
+#include "resource.h"
+
+IDI_APP_ICON ICON "../assets/soundunlocker.ico"
+1 24 "app.manifest"

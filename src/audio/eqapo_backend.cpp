@@ -1,0 +1,364 @@
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <shellapi.h>
+
+#include "eqapo_backend.hpp"
+#include "../core/settings.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <fstream>
+#include <sstream>
+
+namespace soundunlocker {
+
+namespace {
+
+bool fileExists(const std::wstring& path) {
+    DWORD attrs = GetFileAttributesW(path.c_str());
+    return (attrs != INVALID_FILE_ATTRIBUTES) && !(attrs & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+bool dirExists(const std::wstring& path) {
+    DWORD attrs = GetFileAttributesW(path.c_str());
+    return (attrs != INVALID_FILE_ATTRIBUTES) && (attrs & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+std::wstring readRegString(HKEY root, const wchar_t* subkey, const wchar_t* valueName) {
+    HKEY hKey = nullptr;
+    if (RegOpenKeyExW(root, subkey, 0, KEY_READ | KEY_WOW64_64KEY, &hKey) != ERROR_SUCCESS) {
+        return {};
+    }
+    DWORD type = 0;
+    DWORD bytes = 0;
+    std::wstring result;
+    if (RegQueryValueExW(hKey, valueName, nullptr, &type, nullptr, &bytes) == ERROR_SUCCESS &&
+        (type == REG_SZ || type == REG_EXPAND_SZ) && bytes >= sizeof(wchar_t)) {
+        result.resize(bytes / sizeof(wchar_t));
+        if (RegQueryValueExW(hKey, valueName, nullptr, &type, reinterpret_cast<BYTE*>(result.data()), &bytes) == ERROR_SUCCESS) {
+            while (!result.empty() && result.back() == L'\0') result.pop_back();
+        } else {
+            result.clear();
+        }
+    }
+    RegCloseKey(hKey);
+    return result;
+}
+
+int countEqApoConfiguredDevices() {
+    HKEY hKey = nullptr;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\EqualizerAPO\\Child APOs", 0, KEY_READ | KEY_WOW64_64KEY, &hKey) != ERROR_SUCCESS) {
+        return 0;
+    }
+    DWORD subKeyCount = 0;
+    RegQueryInfoKeyW(hKey, nullptr, nullptr, nullptr, &subKeyCount, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
+    RegCloseKey(hKey);
+    return static_cast<int>(subKeyCount);
+}
+
+bool probeDirectoryWritable(const std::wstring& dir) {
+    if (!dirExists(dir)) return false;
+    std::wstring probe = dir + L"\\.soundunlocker_write_probe";
+    HANDLE h = CreateFileW(probe.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_TEMPORARY, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    CloseHandle(h);
+    DeleteFileW(probe.c_str());
+    return true;
+}
+
+std::string toLowerAscii(std::string s) {
+    for (char& c : s) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    }
+    return s;
+}
+
+std::string wideToUtf8Local(const std::wstring& w) {
+    if (w.empty()) return {};
+    int len = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
+    if (len <= 0) return {};
+    std::string out(static_cast<size_t>(len), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w.c_str(), static_cast<int>(w.size()), out.data(), len, nullptr, nullptr);
+    return out;
+}
+
+} // namespace
+
+void EqApoBackend::setOverridePaths(const std::wstring& installPath, const std::wstring& configPath) {
+    hasOverride_ = true;
+    overrideInstall_ = installPath;
+    overrideConfig_ = configPath;
+}
+
+EqApoStatus EqApoBackend::detect() {
+    EqApoStatus st{};
+
+    if (hasOverride_) {
+        st.installPath = overrideInstall_;
+        st.configPath = overrideConfig_;
+        st.installed = dirExists(st.configPath);
+        st.configWritable = probeDirectoryWritable(st.configPath);
+        st.configuratorExe = st.installPath + L"\\Configurator.exe";
+        st.vstDllPath = st.installPath + L"\\VSTPlugins\\SoundUnlockerDSP.dll";
+        st.vstPluginInstalled = fileExists(st.vstDllPath);
+        st.configuredDeviceCount = 1;
+        st.devicesConfigured = true;
+        status_ = st;
+        return status_;
+    }
+
+    st.installPath = readRegString(HKEY_LOCAL_MACHINE, L"SOFTWARE\\EqualizerAPO", L"InstallPath");
+    st.configPath = readRegString(HKEY_LOCAL_MACHINE, L"SOFTWARE\\EqualizerAPO", L"ConfigPath");
+
+    if (st.installPath.empty() && dirExists(L"C:\\Program Files\\EqualizerAPO")) {
+        st.installPath = L"C:\\Program Files\\EqualizerAPO";
+    }
+    if (st.configPath.empty() && !st.installPath.empty() && dirExists(st.installPath + L"\\config")) {
+        st.configPath = st.installPath + L"\\config";
+    }
+
+    st.installed = !st.configPath.empty() && dirExists(st.configPath);
+    if (st.installed) {
+        st.configWritable = probeDirectoryWritable(st.configPath);
+        st.configuratorExe = st.installPath + L"\\Configurator.exe";
+        st.vstDllPath = st.installPath + L"\\VSTPlugins\\SoundUnlockerDSP.dll";
+        st.vstPluginInstalled = fileExists(st.vstDllPath);
+        st.configuredDeviceCount = countEqApoConfiguredDevices();
+        st.devicesConfigured = st.configuredDeviceCount > 0;
+    }
+
+    status_ = st;
+    return status_;
+}
+
+std::string EqApoBackend::formatSoundUnlockerConfig(const DspParams& params, bool useVst, const std::string& vstRelativeOrAbsPath) {
+    std::ostringstream ss;
+    ss << "# Managed automatically by SoundUnlocker\n";
+
+    if (!params.enabled) {
+        ss << "# Bypassed (100% normal volume)\n";
+        return ss.str();
+    }
+
+    const bool isNeutral =
+        std::fabs(params.boostPercent - 100.0f) < 0.5f &&
+        std::fabs(params.bassDb) < 0.05f &&
+        std::fabs(params.midDb) < 0.05f &&
+        std::fabs(params.trebleDb) < 0.05f;
+
+    if (isNeutral) {
+        ss << "# Neutral (100% / 0.0 dB)\n";
+        return ss.str();
+    }
+
+    if (useVst && params.limiterMode != LimiterMode::Raw && !vstRelativeOrAbsPath.empty()) {
+        const float boostNorm = std::clamp(params.boostPercent / 600.0f, 0.0f, 1.0f);
+        const float limNorm = (params.limiterMode == LimiterMode::SafeLimiter) ? 1.0f : 0.5f;
+        const float ceilNorm = std::clamp((params.ceilingDb + 6.0f) / 5.9f, 0.0f, 1.0f);
+        const float bassNorm = std::clamp((params.bassDb / 24.0f) + 0.5f, 0.0f, 1.0f);
+        const float midNorm = std::clamp((params.midDb / 24.0f) + 0.5f, 0.0f, 1.0f);
+        const float trebleNorm = std::clamp((params.trebleDb / 24.0f) + 0.5f, 0.0f, 1.0f);
+
+        char buf[512];
+        std::snprintf(
+            buf,
+            sizeof(buf),
+            "VSTPlugin: Library \"%s\" \"Enabled\" 1.0000 \"Boost\" %.4f \"Limiter\" %.4f \"Ceiling\" %.4f \"Bass\" %.4f \"Mid\" %.4f \"Treble\" %.4f\n",
+            vstRelativeOrAbsPath.c_str(),
+            boostNorm,
+            limNorm,
+            ceilNorm,
+            bassNorm,
+            midNorm,
+            trebleNorm);
+        ss << buf;
+        return ss.str();
+    }
+
+    // Native Equalizer APO mode (zero-latency Preamp + Biquad Filters)
+    const float db = boostPercentToDb(params.boostPercent);
+    char line[160];
+    std::snprintf(line, sizeof(line), "Preamp: %+.2f dB\n", db);
+    ss << line;
+
+    if (std::fabs(params.bassDb) >= 0.05f) {
+        std::snprintf(line, sizeof(line), "Filter: ON LSC Fc 110 Hz Gain %+.2f dB Q 0.707\n", params.bassDb);
+        ss << line;
+    }
+    if (std::fabs(params.midDb) >= 0.05f) {
+        std::snprintf(line, sizeof(line), "Filter: ON PK Fc 1800 Hz Gain %+.2f dB Q 0.900\n", params.midDb);
+        ss << line;
+    }
+    if (std::fabs(params.trebleDb) >= 0.05f) {
+        std::snprintf(line, sizeof(line), "Filter: ON HSC Fc 7500 Hz Gain %+.2f dB Q 0.707\n", params.trebleDb);
+        ss << line;
+    }
+    return ss.str();
+}
+
+std::string EqApoBackend::ensureIncludeDirective(const std::string& existingConfigTxt, const std::string& includeFilename) {
+    std::string targetLower = "include: " + toLowerAscii(includeFilename);
+    std::istringstream iss(existingConfigTxt);
+    std::string line;
+    bool firstLine = true;
+    while (std::getline(iss, line)) {
+        if (firstLine) {
+            firstLine = false;
+            if (line.size() >= 3 &&
+                static_cast<unsigned char>(line[0]) == 0xEF &&
+                static_cast<unsigned char>(line[1]) == 0xBB &&
+                static_cast<unsigned char>(line[2]) == 0xBF) {
+                line.erase(0, 3);
+            }
+        }
+        std::string trimmed = line;
+        size_t first = trimmed.find_first_not_of(" \t\r\n");
+        if (first != std::string::npos) {
+            trimmed = trimmed.substr(first);
+            size_t last = trimmed.find_last_not_of(" \t\r\n");
+            trimmed = trimmed.substr(0, last + 1);
+        } else {
+            trimmed.clear();
+        }
+        if (toLowerAscii(trimmed) == targetLower) {
+            return existingConfigTxt;
+        }
+    }
+
+    std::string result = existingConfigTxt;
+    if (!result.empty() && result.back() != '\n') {
+        result += "\n";
+    }
+    result += "Include: " + includeFilename + "\n";
+    return result;
+}
+
+bool EqApoBackend::writeAtomicTextFile(const std::wstring& path, const std::string& content, std::wstring& errOut) {
+    std::wstring tmpPath = path + L".tmp";
+    HANDLE h = CreateFileW(tmpPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        errOut = L"Cannot write to Equalizer APO config folder (click 'Fix Permissions' in Engine tab).";
+        return false;
+    }
+    DWORD written = 0;
+    BOOL ok = WriteFile(h, content.data(), static_cast<DWORD>(content.size()), &written, nullptr);
+    FlushFileBuffers(h);
+    CloseHandle(h);
+    if (!ok || written != content.size()) {
+        DeleteFileW(tmpPath.c_str());
+        errOut = L"Failed writing Equalizer APO config file.";
+        return false;
+    }
+    if (!MoveFileExW(tmpPath.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        DeleteFileW(tmpPath.c_str());
+        errOut = L"Failed updating Equalizer APO config file.";
+        return false;
+    }
+    return true;
+}
+
+bool EqApoBackend::ensureMainConfigIncludesUs(std::wstring& errOut) {
+    std::wstring mainCfg = status_.configPath + L"\\config.txt";
+    std::string existing;
+
+    HANDLE h = CreateFileW(mainCfg.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h != INVALID_HANDLE_VALUE) {
+        LARGE_INTEGER sz{};
+        if (GetFileSizeEx(h, &sz) && sz.QuadPart > 0 && sz.QuadPart < 4 * 1024 * 1024) {
+            existing.resize(static_cast<size_t>(sz.QuadPart));
+            DWORD readBytes = 0;
+            ReadFile(h, existing.data(), static_cast<DWORD>(existing.size()), &readBytes, nullptr);
+            existing.resize(readBytes);
+        }
+        CloseHandle(h);
+    }
+
+    std::string updated = ensureIncludeDirective(existing, "soundunlocker.txt");
+    if (updated == existing && fileExists(mainCfg)) {
+        return true;
+    }
+    return writeAtomicTextFile(mainCfg, updated, errOut);
+}
+
+bool EqApoBackend::apply(const DspParams& params, bool preferVstLimiter, bool* outUsedVst) {
+    if (!status_.installed || !status_.configWritable) {
+        detect();
+    }
+    if (!status_.installed) {
+        status_.lastError = L"Equalizer APO is not installed.";
+        if (outUsedVst) *outUsedVst = false;
+        return false;
+    }
+    if (!status_.configWritable) {
+        status_.lastError = L"Config folder is not writable. Click 'Fix Permissions' in Engine & Setup.";
+        if (outUsedVst) *outUsedVst = false;
+        return false;
+    }
+
+    std::wstring err;
+    if (!ensureMainConfigIncludesUs(err)) {
+        status_.lastError = err;
+        if (outUsedVst) *outUsedVst = false;
+        return false;
+    }
+
+    const bool useVst = preferVstLimiter && status_.vstPluginInstalled && (params.limiterMode != LimiterMode::Raw);
+    std::string vstPathUtf8 = wideToUtf8Local(status_.vstDllPath);
+    if (vstPathUtf8.empty()) {
+        vstPathUtf8 = "..\\VSTPlugins\\SoundUnlockerDSP.dll";
+    }
+    const std::string content = formatSoundUnlockerConfig(params, useVst, vstPathUtf8);
+    const std::wstring targetPath = status_.configPath + L"\\soundunlocker.txt";
+
+    if (!writeAtomicTextFile(targetPath, content, err)) {
+        status_.lastError = err;
+        if (outUsedVst) *outUsedVst = false;
+        return false;
+    }
+
+    status_.lastError.clear();
+    if (outUsedVst) *outUsedVst = useVst;
+    return true;
+}
+
+bool EqApoBackend::deactivate() {
+    DspParams off{};
+    off.enabled = false;
+    off.boostPercent = 100.0f;
+    return apply(off, false, nullptr);
+}
+
+bool EqApoBackend::launchConfigurator() {
+    detect();
+    if (!fileExists(status_.configuratorExe)) {
+        status_.lastError = L"Equalizer APO Configurator.exe was not found.";
+        return false;
+    }
+    HINSTANCE res = ShellExecuteW(nullptr, L"runas", status_.configuratorExe.c_str(), nullptr, status_.installPath.c_str(), SW_SHOWNORMAL);
+    return reinterpret_cast<intptr_t>(res) > 32;
+}
+
+bool EqApoBackend::runSetupHelper(const std::wstring& actionArg) {
+    std::wstring script = getAppExecutableDir() + L"\\setup-engine.ps1";
+    if (!fileExists(script)) {
+        // Also check parent directory when running from build/
+        std::wstring parentScript = getAppExecutableDir() + L"\\..\\scripts\\setup-engine.ps1";
+        if (fileExists(parentScript)) {
+            script = parentScript;
+        } else {
+            status_.lastError = L"setup-engine.ps1 not found next to SoundUnlocker.exe.";
+            return false;
+        }
+    }
+    std::wstring params = L"-NoProfile -ExecutionPolicy Bypass -File \"" + script + L"\" -Action " + actionArg;
+    HINSTANCE res = ShellExecuteW(nullptr, L"runas", L"powershell.exe", params.c_str(), getAppExecutableDir().c_str(), SW_SHOWNORMAL);
+    return reinterpret_cast<intptr_t>(res) > 32;
+}
+
+} // namespace soundunlocker

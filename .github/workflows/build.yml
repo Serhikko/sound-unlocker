@@ -1,0 +1,52 @@
+name: Build & Test (Windows x64)
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup MSYS2 UCRT64 toolchain
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: mingw-w64-ucrt-x86_64-gcc
+
+      - name: Build and run automated test suite
+        run: |
+          $env:PATH = "C:\msys64\ucrt64\bin;$env:PATH"
+          .\build.ps1 -Clean -Test
+
+      - name: Verify standalone DLL dependencies
+        run: |
+          $exeDeps = & C:\msys64\ucrt64\bin\objdump.exe -p build\SoundUnlocker.exe | Select-String "DLL Name:"
+          $dllDeps = & C:\msys64\ucrt64\bin\objdump.exe -p build\SoundUnlockerDSP.dll | Select-String "DLL Name:"
+          if (($exeDeps -match "libstdc|libgcc|libwinpthread") -or ($dllDeps -match "libstdc|libgcc|libwinpthread")) {
+            Write-Error "Unexpected MinGW runtime DLL dependency detected!"
+          }
+          Write-Host "Verified zero third-party DLL dependencies."
+
+      - name: Package portable release archive
+        run: |
+          New-Item -ItemType Directory -Path dist\SoundUnlocker -Force | Out-Null
+          Copy-Item build\SoundUnlocker.exe, build\SoundUnlockerDSP.dll, build\setup-engine.ps1, README.md, LICENSE dist\SoundUnlocker\
+          Compress-Archive -Path dist\SoundUnlocker\* -DestinationPath dist\SoundUnlocker-win64.zip -Force
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SoundUnlocker-win64
+          path: dist/SoundUnlocker-win64.zip

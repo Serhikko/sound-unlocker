@@ -1,0 +1,18 @@
+# Build outputs (distributed via GitHub Releases)
+build/
+build_verify/
+dist/
+*.o
+*.obj
+*.exe
+*.dll
+*.zip
+
+# Local settings & IDE files
+settings.cfg
+.vscode/
+.vs/
+*.user
+*.suo
+Thumbs.db
+.DS_Store
