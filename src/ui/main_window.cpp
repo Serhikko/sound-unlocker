@@ -1052,7 +1052,7 @@ void MainWindow::drawBoostTab(float w, float /*h*/) {
     D2D1_RECT_F muteBtn = D2D1::RectF(pad + 16.0f, 582.0f, pad + 68.0f, 610.0f);
     drawPillButton(muteBtn, masterMuted_ ? L"MUTED" : L"VOL", masterMuted_, false, kClickMasterMute, 0);
 
-    masterSliderRect_ = D2D1::RectF(pad + 80.0f, 584.0f, w - pad - 62.0f, 608.0f);
+    masterSliderRect_ = D2D1::RectF(pad + 80.0f, 584.0f, w - pad - 68.0f, 608.0f);
     drawHorizontalSlider(masterSliderRect_, masterMuted_ ? 0.0f : masterVol01_, masterMuted_ ? kColRed : kColBlue, false, 1.0f);
 
     wchar_t mvStr[16];
@@ -1085,7 +1085,7 @@ void MainWindow::drawEqMixerTab(float w, float /*h*/) {
     }
 
     auto drawEqBand = [&](const wchar_t* title, float dbVal, float y, D2D1_RECT_F& outRect, const D2D1_COLOR_F& col) {
-        drawText(title, D2D1::RectF(pad + 16.0f, y, pad + 140.0f, y + 20.0f), fontBody_, kColText);
+        drawText(title, D2D1::RectF(pad + 16.0f, y, w - pad - 82.0f, y + 20.0f), fontBody_, kColText);
         wchar_t valStr[24];
         swprintf_s(valStr, L"%+.1f dB", dbVal);
         drawText(valStr, D2D1::RectF(w - pad - 76.0f, y, w - pad - 14.0f, y + 20.0f), fontSmallCenter_, std::fabs(dbVal) > 0.05f ? col : kColTextMuted);
@@ -1220,7 +1220,7 @@ void MainWindow::drawEngineTab(float w, float /*h*/) {
         drawText(L"Use SoundUnlockerDSP Limiter VST (recommended)", D2D1::RectF(pad + 16.0f, 412.0f, w - pad - 70.0f, 434.0f), fontSmall_, kColText);
         drawToggleSwitch(w - pad - 58.0f, 412.0f, settings_.useVstLimiterInEqApo, kClickToggleUseVst, 0);
 
-        drawText(L"Tip: After ticking your speakers in Configurator, restart PC or audio service once.",
+        drawText(L"Tip: After ticking your device in Configurator, restart audio or PC once.",
             D2D1::RectF(pad + 16.0f, 438.0f, w - pad - 16.0f, 456.0f), fontSmall_, kColTextDim);
     } else {
         drawText(L"VIRTUAL CABLE DIRECT WASAPI ROUTER", D2D1::RectF(pad + 16.0f, 198.0f, pad + 290.0f, 216.0f), fontHeading_, kColTextMuted);

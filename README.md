@@ -5,6 +5,12 @@
 
 Unlock Windows audio beyond the standard 100% OS limit — up to **600% (+15.6 dB)** — across **all Windows applications** (Spotify, YouTube, Chrome, VLC, Discord, movies, and games). Inspired by the 600% browser volume extension, built as a fast, lightweight, native 64-bit Windows C++20 desktop app with zero runtime dependencies.
 
+## Screenshots
+
+| Boost & Live Stereo Meter | 3-Band EQ & Per-App Mixer | Engine Setup & Safety |
+| :---: | :---: | :---: |
+| ![Boost Tab](assets/screenshots/boost.png) | ![EQ and Mixer Tab](assets/screenshots/eq-mixer.png) | ![Engine and Setup Tab](assets/screenshots/engine-setup.png) |
+
 ## Features
 
 - **0% – 600% System-Wide Volume Boost**: Smooth Direct2D slider with a magnetic `100%` unity detent, mouse-wheel fine control, quick presets (`100%`, `150%`, `200%`, `300%`, `450%`, `600%`), and live dB badge.
