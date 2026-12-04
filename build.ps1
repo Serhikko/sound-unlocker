@@ -33,10 +33,13 @@ $ResObj = Join-Path $BuildDir "app_res.o"
 & $Windres (Join-Path $Root "src\app.rc") -O coff -o $ResObj
 if ($LASTEXITCODE -ne 0) { throw "windres failed" }
 
+$PrefixFlag = "-ffile-prefix-map=$Root=."
+
 # 3. Compile 64-bit VST2 Limiter & Boost Plugin (SoundUnlockerDSP.dll)
 Write-Host "[3/4] Building SoundUnlockerDSP.dll (64-bit VST2 Limiter)..." -ForegroundColor Cyan
 $VstDll = Join-Path $BuildDir "SoundUnlockerDSP.dll"
 & $Gxx -std=c++20 -O2 -s -Wall -Wextra -shared `
+    $PrefixFlag `
     -static `
     (Join-Path $Root "src\vst\vst2_plugin.cpp") `
     (Join-Path $Root "src\vst\vst2_plugin.def") `
@@ -47,6 +50,7 @@ if ($LASTEXITCODE -ne 0) { throw "SoundUnlockerDSP.dll build failed" }
 Write-Host "[4/4] Building SoundUnlocker.exe (Native Windows GUI)..." -ForegroundColor Cyan
 $AppExe = Join-Path $BuildDir "SoundUnlocker.exe"
 & $Gxx -std=c++20 -O2 -s -Wall -Wextra -mwindows -municode `
+    $PrefixFlag `
     -DUNICODE -D_UNICODE `
     -static `
     (Join-Path $Root "src\main.cpp") `

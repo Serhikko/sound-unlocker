@@ -1194,7 +1194,7 @@ void MainWindow::drawEngineTab(float w, float /*h*/) {
 
         drawCheckRow(272.0f, eqStatus_.configWritable,
             L"2. Live Config Access",
-            eqStatus_.configWritable ? L"Writable without admin prompts" : L"Grant Users write access to config folder",
+            eqStatus_.configWritable ? L"Writable without admin prompts" : L"Allow your account to update soundunlocker.txt",
             eqStatus_.configWritable ? L"Ready" : L"Fix Access",
             kClickFixPermissions);
 

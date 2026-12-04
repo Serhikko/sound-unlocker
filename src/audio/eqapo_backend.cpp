@@ -5,6 +5,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <sddl.h>
 #include <shellapi.h>
 
 #include "eqapo_backend.hpp"
@@ -72,6 +73,105 @@ bool probeDirectoryWritable(const std::wstring& dir) {
     return true;
 }
 
+std::string readTextFileLimited(const std::wstring& path) {
+    std::string out;
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return out;
+    LARGE_INTEGER sz{};
+    if (GetFileSizeEx(h, &sz) && sz.QuadPart > 0 && sz.QuadPart < 4 * 1024 * 1024) {
+        out.resize(static_cast<size_t>(sz.QuadPart));
+        DWORD readBytes = 0;
+        if (ReadFile(h, out.data(), static_cast<DWORD>(out.size()), &readBytes, nullptr)) {
+            out.resize(readBytes);
+        } else {
+            out.clear();
+        }
+    }
+    CloseHandle(h);
+    return out;
+}
+
+bool probeConfigTargetWritable(const std::wstring& dir) {
+    if (!dirExists(dir)) return false;
+
+    // Least-privilege mode: config\ and config.txt are admin-only, config.txt already
+    // includes soundunlocker.txt, and ONLY soundunlocker.txt is writable by this user.
+    const std::wstring mainCfg = dir + L"\\config.txt";
+    const std::wstring suCfg = dir + L"\\soundunlocker.txt";
+    if (fileExists(mainCfg) && fileExists(suCfg)) {
+        const std::string existing = readTextFileLimited(mainCfg);
+        if (EqApoBackend::ensureIncludeDirective(existing, "soundunlocker.txt") == existing) {
+            HANDLE h = CreateFileW(suCfg.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (h != INVALID_HANDLE_VALUE) {
+                CloseHandle(h);
+                return true;
+            }
+        }
+    }
+
+    // Legacy / temp-test fallback: directory itself is writable
+    return probeDirectoryWritable(dir);
+}
+
+bool isAllowedSetupAction(const std::wstring& action) {
+    return action == L"InstallAll" ||
+           action == L"FixPermissions" ||
+           action == L"InstallVst" ||
+           action == L"OpenConfigurator";
+}
+
+bool isValidUserSid(const std::wstring& sid) {
+    // Match S-1-5-21-<sub1>-<sub2>-<sub3>-<rid> (standard local/domain user SIDs only)
+    const std::wstring prefix = L"S-1-5-21-";
+    if (sid.size() <= prefix.size() || sid.compare(0, prefix.size(), prefix) != 0) return false;
+    int dashes = 0;
+    bool prevDash = true;
+    for (size_t i = prefix.size(); i < sid.size(); ++i) {
+        wchar_t c = sid[i];
+        if (c == L'-') {
+            if (prevDash) return false;
+            prevDash = true;
+            ++dashes;
+        } else if (c >= L'0' && c <= L'9') {
+            prevDash = false;
+        } else {
+            return false;
+        }
+    }
+    return !prevDash && dashes >= 3;
+}
+
+std::wstring getCurrentUserSidString() {
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return {};
+    DWORD needed = 0;
+    GetTokenInformation(token, TokenUser, nullptr, 0, &needed);
+    std::wstring result;
+    if (needed > 0) {
+        std::string buf(needed, '\0');
+        if (GetTokenInformation(token, TokenUser, buf.data(), needed, &needed)) {
+            const auto* tu = reinterpret_cast<const TOKEN_USER*>(buf.data());
+            LPWSTR sidStr = nullptr;
+            if (tu && tu->User.Sid && ConvertSidToStringSidW(tu->User.Sid, &sidStr) && sidStr) {
+                result = sidStr;
+                LocalFree(sidStr);
+            }
+        }
+    }
+    CloseHandle(token);
+    return isValidUserSid(result) ? result : std::wstring{};
+}
+
+std::wstring getSystemPowerShellPath() {
+    wchar_t sysDir[MAX_PATH] = {};
+    UINT len = GetSystemDirectoryW(sysDir, MAX_PATH);
+    if (len > 0 && len < MAX_PATH) {
+        std::wstring ps = std::wstring(sysDir, len) + L"\\WindowsPowerShell\\v1.0\\powershell.exe";
+        if (fileExists(ps)) return ps;
+    }
+    return L"powershell.exe";
+}
+
 std::string toLowerAscii(std::string s) {
     for (char& c : s) {
         if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
@@ -103,7 +203,7 @@ EqApoStatus EqApoBackend::detect() {
         st.installPath = overrideInstall_;
         st.configPath = overrideConfig_;
         st.installed = dirExists(st.configPath);
-        st.configWritable = probeDirectoryWritable(st.configPath);
+        st.configWritable = probeConfigTargetWritable(st.configPath);
         st.configuratorExe = st.installPath + L"\\Configurator.exe";
         st.vstDllPath = st.installPath + L"\\VSTPlugins\\SoundUnlockerDSP.dll";
         st.vstPluginInstalled = fileExists(st.vstDllPath);
@@ -125,7 +225,7 @@ EqApoStatus EqApoBackend::detect() {
 
     st.installed = !st.configPath.empty() && dirExists(st.configPath);
     if (st.installed) {
-        st.configWritable = probeDirectoryWritable(st.configPath);
+        st.configWritable = probeConfigTargetWritable(st.configPath);
         st.configuratorExe = st.installPath + L"\\Configurator.exe";
         st.vstDllPath = st.installPath + L"\\VSTPlugins\\SoundUnlockerDSP.dll";
         st.vstPluginInstalled = fileExists(st.vstDllPath);
@@ -240,44 +340,50 @@ std::string EqApoBackend::ensureIncludeDirective(const std::string& existingConf
 }
 
 bool EqApoBackend::writeAtomicTextFile(const std::wstring& path, const std::string& content, std::wstring& errOut) {
+    // Prefer atomic temp-file + replace when the parent directory is writable
     std::wstring tmpPath = path + L".tmp";
     HANDLE h = CreateFileW(tmpPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h == INVALID_HANDLE_VALUE) {
-        errOut = L"Cannot write to Equalizer APO config folder (click 'Fix Permissions' in Engine tab).";
-        return false;
-    }
-    DWORD written = 0;
-    BOOL ok = WriteFile(h, content.data(), static_cast<DWORD>(content.size()), &written, nullptr);
-    FlushFileBuffers(h);
-    CloseHandle(h);
-    if (!ok || written != content.size()) {
+    if (h != INVALID_HANDLE_VALUE) {
+        DWORD written = 0;
+        BOOL ok = WriteFile(h, content.data(), static_cast<DWORD>(content.size()), &written, nullptr);
+        FlushFileBuffers(h);
+        CloseHandle(h);
+        if (!ok || written != content.size()) {
+            DeleteFileW(tmpPath.c_str());
+            errOut = L"Failed writing Equalizer APO config file.";
+            return false;
+        }
+        if (MoveFileExW(tmpPath.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            return true;
+        }
         DeleteFileW(tmpPath.c_str());
-        errOut = L"Failed writing Equalizer APO config file.";
-        return false;
     }
-    if (!MoveFileExW(tmpPath.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        DeleteFileW(tmpPath.c_str());
-        errOut = L"Failed updating Equalizer APO config file.";
-        return false;
+
+    // Least-privilege mode: config\ directory is admin-only, while soundunlocker.txt itself
+    // is writable by the current user. Overwrite + truncate cleanly in place.
+    if (fileExists(path)) {
+        HANDLE hDirect = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (hDirect != INVALID_HANDLE_VALUE) {
+            DWORD written = 0;
+            BOOL ok = WriteFile(hDirect, content.data(), static_cast<DWORD>(content.size()), &written, nullptr);
+            BOOL truncOk = ok && (written == content.size()) && SetEndOfFile(hDirect);
+            FlushFileBuffers(hDirect);
+            CloseHandle(hDirect);
+            if (truncOk) {
+                return true;
+            }
+            errOut = L"Failed updating Equalizer APO config file.";
+            return false;
+        }
     }
-    return true;
+
+    errOut = L"Cannot write to Equalizer APO config file (click 'Fix Access' in Engine & Setup).";
+    return false;
 }
 
 bool EqApoBackend::ensureMainConfigIncludesUs(std::wstring& errOut) {
     std::wstring mainCfg = status_.configPath + L"\\config.txt";
-    std::string existing;
-
-    HANDLE h = CreateFileW(mainCfg.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h != INVALID_HANDLE_VALUE) {
-        LARGE_INTEGER sz{};
-        if (GetFileSizeEx(h, &sz) && sz.QuadPart > 0 && sz.QuadPart < 4 * 1024 * 1024) {
-            existing.resize(static_cast<size_t>(sz.QuadPart));
-            DWORD readBytes = 0;
-            ReadFile(h, existing.data(), static_cast<DWORD>(existing.size()), &readBytes, nullptr);
-            existing.resize(readBytes);
-        }
-        CloseHandle(h);
-    }
+    std::string existing = readTextFileLimited(mainCfg);
 
     std::string updated = ensureIncludeDirective(existing, "soundunlocker.txt");
     if (updated == existing && fileExists(mainCfg)) {
@@ -345,6 +451,11 @@ bool EqApoBackend::launchConfigurator() {
 }
 
 bool EqApoBackend::runSetupHelper(const std::wstring& actionArg) {
+    if (!isAllowedSetupAction(actionArg)) {
+        status_.lastError = L"Invalid setup action.";
+        return false;
+    }
+
     std::wstring script = getAppExecutableDir() + L"\\setup-engine.ps1";
     if (!fileExists(script)) {
         // Also check parent directory when running from build/
@@ -356,8 +467,25 @@ bool EqApoBackend::runSetupHelper(const std::wstring& actionArg) {
             return false;
         }
     }
+
+    // Refuse unexpected quote or control characters in the executable path before elevating
+    for (wchar_t c : script) {
+        if (c == L'"' || c < 0x20) {
+            status_.lastError = L"Refusing to run setup from a path containing quotes or control characters.";
+            return false;
+        }
+    }
+
     std::wstring params = L"-NoProfile -ExecutionPolicy Bypass -File \"" + script + L"\" -Action " + actionArg;
-    HINSTANCE res = ShellExecuteW(nullptr, L"runas", L"powershell.exe", params.c_str(), getAppExecutableDir().c_str(), SW_SHOWNORMAL);
+    if (actionArg == L"InstallAll" || actionArg == L"FixPermissions") {
+        const std::wstring userSid = getCurrentUserSidString();
+        if (!userSid.empty()) {
+            params += L" -TargetSid " + userSid;
+        }
+    }
+
+    const std::wstring psExe = getSystemPowerShellPath();
+    HINSTANCE res = ShellExecuteW(nullptr, L"runas", psExe.c_str(), params.c_str(), getAppExecutableDir().c_str(), SW_SHOWNORMAL);
     return reinterpret_cast<intptr_t>(res) > 32;
 }
 

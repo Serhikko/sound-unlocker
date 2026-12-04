@@ -36,7 +36,7 @@ Unlock Windows audio beyond the standard 100% OS limit — up to **600% (+15.6 d
 3. Open the **Engine & Setup** tab (or click the status indicator at the top):
    - **Recommended (~0 ms latency — Equalizer APO)**:
      1. Click **Install Now** to download & install Equalizer APO, then tick your Headphones / Speakers in its Configurator.
-     2. Click **Fix Access** (grants live non-admin writes to Equalizer APO's config folder) and **Install VST** (installs `SoundUnlockerDSP.dll` into Equalizer APO's `VSTPlugins` folder).
+     2. Click **Fix Access** (adds `Include: soundunlocker.txt` to `config.txt` while elevated and grants **only your Windows account** modify access to `soundunlocker.txt`, leaving Equalizer APO's `config\` folder and `config.txt` admin-only) and **Install VST** (installs `SoundUnlockerDSP.dll` into Equalizer APO's `VSTPlugins` folder as read-only).
      3. Restart audio/PC once if prompted by Equalizer APO, then click **Re-check**.
    - **Alternative (VB-Cable Direct Mode)**:
      1. Install [VB-Cable](https://vb-audio.com/Cable/) and set Windows default playback to `CABLE Input`.
@@ -77,6 +77,17 @@ sound-unlocker/
 │   └── test_soundunlocker.cpp    # Automated DSP, live VST2 LoadLibrary host, and Equalizer APO config tests
 └── build.ps1                     # One-command build & test script
 ```
+
+## Security & Verifying Releases
+
+- **Least-privilege setup:** `setup-engine.ps1` never grants `BUILTIN\Users` or `Everyone` write access to `Program Files\EqualizerAPO\config`. While elevated, it appends `Include: soundunlocker.txt` to `config.txt`, grants modify rights **only to the invoking user's SID** on the single file `soundunlocker.txt`, and installs `SoundUnlockerDSP.dll` read-only (`ReadAndExecute`). *(Note: Equalizer APO itself parses `VSTPlugin:` paths from included configs inside `audiodg.exe`, which is why write access is strictly scoped to your own account rather than all local users.)*
+- **Zero telemetry / offline-only:** SoundUnlocker makes no network connections (the only external URL is opening Equalizer APO's download page if you click **Install Now**).
+- **Verifying CI releases:** Tagged releases (`v*`) are compiled directly by GitHub Actions (with commit-SHA-pinned workflows) alongside `SHA256SUMS.txt` and a signed GitHub build provenance attestation:
+  ```powershell
+  Get-FileHash .\SoundUnlocker-win64.zip -Algorithm SHA256
+  gh attestation verify .\SoundUnlocker-win64.zip -R Serhikko/sound-unlocker
+  ```
+  *(Binaries are not Authenticode-signed with a paid EV certificate, so Windows SmartScreen may show an "Unknown publisher" warning — you can always inspect the source and build locally with `.\build.ps1 -Clean -Test`.)*
 
 ## License
 

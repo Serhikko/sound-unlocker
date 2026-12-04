@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <string>
@@ -309,6 +310,17 @@ void testEqApoBackendConfig() {
     EXPECT_TRUE(eq.apply(p, true, &usedVst), "EqApoBackend::apply writes files atomically");
     EXPECT_TRUE(!usedVst, "Falls back gracefully to Native Preamp when VST DLL is absent");
     EXPECT_TRUE(eq.deactivate(), "EqApoBackend::deactivate clears boost cleanly");
+
+    // 5) Verify reject of invalid setup helper actions (command injection guard)
+    EXPECT_TRUE(!eq.runSetupHelper(L"FixPermissions; calc.exe"), "EqApoBackend::runSetupHelper rejects non-allowlisted actions");
+    EXPECT_TRUE(!eq.runSetupHelper(L""), "EqApoBackend::runSetupHelper rejects empty action");
+
+    // 6) Verify soundunlocker.txt truncation cleanly removes stale bytes when shortening file
+    {
+        std::ifstream fin(std::filesystem::path(cfgDir + L"\\soundunlocker.txt"), std::ios::binary);
+        std::string content((std::istreambuf_iterator<char>(fin)), std::istreambuf_iterator<char>());
+        EXPECT_TRUE(content.find("Preamp:") == std::string::npos, "Deactivated soundunlocker.txt has no stale Preamp directive");
+    }
 
     // Cleanup temp files
     DeleteFileW((cfgDir + L"\\config.txt").c_str());
